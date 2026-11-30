@@ -103,13 +103,15 @@ def create_app(store=None, sessions: Sessions | None = None, device_token: str |
         if not isinstance(body, dict):
             raise HTTPException(400, "body must be a JSON object")
         parts = clean(body)
-        flat = {k: v for vals in parts.values() for k, v in vals.items()}
         now = app.state.sessions.clock()
+        flat = {k: v for vals in parts.values() for k, v in vals.items()}
+        # when each group last arrived, so the web app can tell fresh values from stale ones
+        stamps = {f"{meas}_ts": now for meas in parts}
         try:
             app.state.store.write(now, parts)
         except Exception as e:  # noqa: BLE001 - keep the Pi's lock loop alive even if the DB hiccups
             log.error("write failed: %s", e)
-        app.state.sessions.on_data(flat)
+        app.state.sessions.on_data({**flat, **stamps})
         return {"ok": True, "saved": sorted(flat)}
 
     @app.get("/api/poll")

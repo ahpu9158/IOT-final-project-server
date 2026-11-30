@@ -32,18 +32,111 @@ const ago = (epoch) => {
 };
 
 // ---------------- Live ----------------
-const CARDS = [
-  { k: "temp", label: "Temperature", unit: "°C", f: (v) => v.toFixed(1) },
-  { k: "hum", label: "Humidity", unit: "%", f: (v) => v.toFixed(0) },
-  { k: "gas", label: "Air quality", unit: "raw", f: (v) => v.toFixed(0) },
-  { k: "light", label: "Light", unit: "raw", f: (v) => v.toFixed(0) },
-  { k: "dist", label: "At desk", f: (v) => (v > 0 && v < PRESENT_CM ? "Yes" : "No"), flag: (v) => v > 0 && v < PRESENT_CM, sub: (v) => `${v.toFixed(0)} cm` },
-  { k: "lid_closed", label: "Phone lid", f: (v) => (v ? "Closed" : "Open"), flag: (v) => v },
-  { k: "locked", label: "Lock", f: (v) => (v ? "Engaged" : "Off"), flag: (v) => v },
+// Grouped cards. Each card's render(latest) -> {v, unit, sub, tone} or null (no fresh data).
+// tone: "" normal · "good" (green) · "warn" (amber) · "bad" (red). Thresholds match monitor.py on the Pi.
+const GAS_BASE = 1500, DARK_BELOW = 500, ADC_MAX = 4095;
+const GROUPS = [
+  { id: "env", title: "Environment", hint: "ESP32 sensors", icon: "i-leaf" },
+  { id: "you", title: "You", hint: "distance sensor · camera", icon: "i-person" },
+  { id: "box", title: "Phone box", hint: "lid sensor · servo · MPU-6050", icon: "i-box" },
 ];
-$("cards").innerHTML = CARDS.map(
-  (c) => `<div class="card" id="c_${c.k}"><span class="k">${c.label}</span><span class="v">—</span></div>`
-).join("");
+const CARDS = [
+  { g: "env", k: "temp", label: "Temperature", icon: "i-temp", render: renderTemp },
+  { g: "env", k: "hum", label: "Humidity", icon: "i-drop", render: renderHum },
+  { g: "env", k: "gas", label: "Air quality", icon: "i-air", render: renderAir },
+  { g: "env", k: "light", label: "Light", icon: "i-sun", render: renderLightLevel },
+  { g: "you", k: "dist", label: "At desk", icon: "i-person", render: renderDesk },
+  { g: "you", k: "eye_state", label: "Alertness", icon: "i-eye", render: renderAlertness },
+  { g: "box", k: "lid_closed", label: "Phone lid", icon: "i-phone", render: (l) => yesNo(l.lid_closed, "Closed", "Open", "phone inside", "lid not shut") },
+  { g: "box", k: "locked", label: "Lock", icon: "i-lock", render: (l) => yesNo(l.locked, "Locked", "Unlocked", "servo engaged", "servo released") },
+  { g: "box", k: "tilt", label: "Position", icon: "i-tilt", render: renderPosition },
+  { g: "box", k: "shake", label: "Movement", icon: "i-shake", render: renderMovement },
+];
+const icon = (id) => `<svg class="ic" aria-hidden="true"><use href="#${id}"/></svg>`;
+$("cards").innerHTML = GROUPS.map((g) => {
+  const mine = CARDS.filter((c) => c.g === g.id);
+  const cards = mine.map((c) =>
+    `<div class="card" id="c_${c.k}"><div class="k">${icon(c.icon)}${c.label}</div>` +
+    `<div class="v">—</div><div class="sub">no data</div></div>`).join("");
+  return `<section class="card-group" aria-label="${g.title}">` +
+    `<h3 class="group-title"><span class="gicon">${icon(g.icon)}</span>${g.title}<span class="hint">${g.hint}</span></h3>` +
+    `<div class="cards n${mine.length}">${cards}</div></section>`;
+}).join("");
+
+const esc = (s) => String(s).replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`); // led_why comes from the Pi
+const PI_STALE_S = 15; // no motion/eyes data for this long = that program on the Pi stopped
+const fresh = (l, group) => l[group + "_ts"] && serverNow() - l[group + "_ts"] < PI_STALE_S;
+
+function yesNo(v, yes, no, ySub, nSub) {
+  if (v == null) return null;
+  return v ? { v: yes, sub: ySub, tone: "good" } : { v: no, sub: nSub, tone: "" };
+}
+function renderTemp(l) {
+  const t = l.temp; if (t == null) return null;
+  const [sub, tone] = t > 35 ? ["too hot", "bad"] : t < 15 ? ["too cold", "bad"] : t > 30 ? ["warm", "warn"]
+    : t < 18 ? ["cool", "warn"] : ["comfortable", ""];
+  return { v: t.toFixed(1), unit: "°C", sub, tone };
+}
+function renderHum(l) {
+  const h = l.hum; if (h == null) return null;
+  const [sub, tone] = h > 85 ? ["too humid", "bad"] : h > 70 ? ["humid", "warn"] : ["comfortable", ""];
+  return { v: h.toFixed(0), unit: "%", sub, tone };
+}
+function renderAir(l) {
+  const g = l.gas; if (g == null) return null;   // MQ135 raw value: relative, not ppm
+  const [v, tone] = g > GAS_BASE + 800 ? ["Poor", "bad"] : g > GAS_BASE + 300 ? ["Fair", "warn"] : ["Good", ""];
+  return { v, sub: `${g.toFixed(0)} raw`, tone };
+}
+function renderLightLevel(l) {
+  const x = l.light; if (x == null) return null;
+  const dark = x < DARK_BELOW;
+  return { v: Math.round((x / ADC_MAX) * 100), unit: "%", sub: dark ? "too dark" : "bright enough", tone: dark ? "warn" : "" };
+}
+function renderDesk(l) {
+  const d = l.dist; if (d == null) return null;
+  const here = d > 0 && d < PRESENT_CM;
+  return { v: here ? "Here" : "Away", sub: `${d.toFixed(0)} cm from sensor`, tone: here ? "good" : "" };
+}
+function renderPosition(l) {
+  if (!fresh(l, "motion")) return null;
+  if (l.mpu_ok === false) return { v: "Error", sub: "MPU-6050 not responding", tone: "bad" };
+  if (l.tilt == null) return null;
+  return { v: l.tilted ? "Tilted" : "Level", unit: "", sub: `${l.tilt.toFixed(0)}° from normal`, tone: l.tilted ? "warn" : "" };
+}
+function renderMovement(l) {
+  if (!fresh(l, "motion") || l.mpu_ok === false || l.shake == null) return null;
+  return { v: l.moving ? "Moving" : "Still", sub: `${l.shake.toFixed(2)} g shake`, tone: l.moving ? "warn" : "" };
+}
+function renderAlertness(l) {
+  if (!fresh(l, "eyes") || !l.eye_state) return null;
+  const perclos = l.perclos != null ? `eyes closed ${Math.round(l.perclos * 100)}% of the time` : "";
+  if (l.drowsy) return { v: "Drowsy", sub: perclos, tone: "bad" };
+  if (l.eye_state === "no_face") return { v: "No face", sub: "nobody in front of camera", tone: "" };
+  return { v: "Awake", sub: perclos, tone: "good" };
+}
+
+// The big status line at the top mirrors the RGB light on the box (motion_monitor.py).
+const LIGHTS = {
+  green: ["All good", "Every sensor reports normal"],
+  red: ["Environment NOT OK", "Too hot, too cold, too humid or poor air"],
+  purple: ["Sensor problem", ""],
+  yellow: ["Box is tilted", "Put the box back flat"],
+};
+function renderHero(l) {
+  const on = fresh(l, "motion") && LIGHTS[l.led];
+  const name = on ? l.led : "off";
+  $("heroOrb").className = "orb " + name;
+  $("hero").className = "hero " + name;
+  if (!on) {
+    $("heroTitle").textContent = "No signal from the box light";
+    $("heroSub").textContent = "motion_monitor.py on the Pi is not sending";
+    return;
+  }
+  const [title, fallback] = LIGHTS[name];
+  $("heroTitle").textContent = title;
+  // for a sensor problem the Pi lists which sensors; the other colours already say it in the title
+  $("heroSub").textContent = name === "purple" && l.led_why ? `Check: ${l.led_why}` : fallback;
+}
 
 function chartOpts(extra = {}) {
   return {
@@ -97,11 +190,13 @@ async function refreshLatest() {
   latest = r.data;
   if (latest.now) skew = latest.now - Date.now() / 1000;
   for (const c of CARDS) {
-    const el = $("c_" + c.k), v = latest[c.k];
-    if (v == null) continue;
-    el.querySelector(".v").innerHTML = c.f(v) + (c.unit ? `<small>${c.unit}</small>` : c.sub ? `<small>${c.sub(v)}</small>` : "");
-    el.classList.toggle("flag-on", !!(c.flag && c.flag(v)));
+    const el = $("c_" + c.k), r = c.render(latest);
+    el.querySelector(".v").innerHTML = r ? esc(r.v) + (r.unit ? `<small>${r.unit}</small>` : "") : "—";
+    el.querySelector(".sub").textContent = r ? r.sub || "" : "no data";
+    el.classList.toggle("nodata", !r);
+    for (const t of ["good", "warn", "bad"]) el.classList.toggle("t-" + t, !!r && r.tone === t);
   }
+  renderHero(latest);
   const gw = $("gw");
   gw.className = "gw " + (latest.pi_online ? "on" : "off");
   $("gwText").textContent = latest.pi_online ? "Box online" : "Box offline";
