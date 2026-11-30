@@ -11,6 +11,11 @@ MEASUREMENTS = {
     "env": {"temp": float, "hum": float, "gas": int, "light": int},
     "presence": {"dist": float, "lid_closed": bool, "locked": bool},
     "state": {"state": str, "level": int},
+    # MPU-6050 + status light (pi/motion from motion_monitor.py, forwarded by uploader.py)
+    "motion": {"tilt": float, "roll": float, "pitch": float, "shake": float,
+               "moving": bool, "tilted": bool, "mpu_ok": bool, "led": str, "led_why": str},
+    # camera (pi/eyes from eye_monitor.py, forwarded by uploader.py)
+    "eyes": {"eye_state": str, "perclos": float, "drowsy": bool},
 }
 NUMERIC_FIELDS = {f for m in MEASUREMENTS.values() for f, t in m.items() if t in (float, int)}
 STATE_LEVEL = {"OK": 0, "WARNING": 1, "NOT OK": 2}

@@ -49,6 +49,22 @@ def test_clean_drops_failed_reads():
     assert out["state"] == {"state": "WARNING", "level": 1}
 
 
+def test_motion_and_eyes_fields(env):
+    c, clock = env
+    r = send(c, tilt=24.5, roll=-80.1, pitch=57.0, shake=0.31, moving=True, tilted=True,
+             mpu_ok=True, led="yellow", led_why="box tilted",
+             eye_state="closed", perclos=0.3, drowsy=True).json()
+    assert {"tilt", "shake", "led", "eye_state", "drowsy"} <= set(r["saved"])
+    latest = c.get("/api/latest").json()
+    assert latest["tilt"] == 24.5 and latest["led"] == "yellow" and latest["drowsy"] is True
+    assert latest["motion_ts"] == latest["eyes_ts"] == clock.t
+    clock.t += 30
+    send(c)                                    # a reading without motion/eyes keeps their old stamp
+    latest = c.get("/api/latest").json()
+    assert latest["env_ts"] == clock.t and latest["motion_ts"] == clock.t - 30
+    assert c.get("/api/history?field=tilt&range=1h").json()[-1]["v"] == 24.5
+
+
 def test_data_latest_history(env):
     c, _ = env
     assert send(c, temp=25.5).json()["ok"]
