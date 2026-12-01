@@ -2,7 +2,8 @@
 
 Pi API (the Raspberry Pi calls these; we never call the Pi):
   POST /api/data?token=...   sensor reading (JSON)
-  GET  /api/poll?token=...   -> {"service":"ok","locked":bool,"until":epoch|null}
+  GET  /api/poll?token=...   -> {"service":"ok","locked":bool,"until":epoch|null,
+                                 "session":bool,"mode":"locked"|"timer"|null}
 
 Web API (our own web app):
   GET  /api/latest, /api/history, /api/session, /api/session/log, /api/stats/week

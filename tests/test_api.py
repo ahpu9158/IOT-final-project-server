@@ -137,11 +137,15 @@ def test_timer_runs_out_and_lock_timeout(env):
 
 def test_timer_mode_and_emergency(env):
     c, clock = env
+    poll = lambda: c.get(f"/api/poll?token={TOKEN}").json()  # noqa: E731
+    assert poll()["session"] is False and poll()["mode"] is None
     r = c.post("/api/session/start", json={"mode": "timer", "minutes": 5})
     assert r.status_code == 200 and r.json()["phase"] == "running"
-    assert c.get(f"/api/poll?token={TOKEN}").json()["locked"] is False
+    p = poll()
+    assert p["locked"] is False and p["session"] is True and p["mode"] == "timer"
     assert c.post("/api/session/emergency").status_code == 409
     assert c.post("/api/session/stop").status_code == 200
+    assert poll()["session"] is False
     send(c)
     c.post("/api/session/start", json={"mode": "locked", "minutes": 5, "safeword": "abc"})
     assert c.post("/api/session/emergency").status_code == 200
