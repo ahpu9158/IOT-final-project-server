@@ -79,6 +79,41 @@ def test_failed_read_clears_latest_but_is_not_stored(env):
     assert c.get("/api/latest").json()["temp"] == 26.0
 
 
+def test_live_camera(tmp_path):
+    from app.camera import LiveCamera
+
+    clock = Clock()
+    app = create_app(store=MemoryStore(clock=clock), sessions=Sessions(str(tmp_path / "c.db"), clock=clock),
+                     device_token=TOKEN, camera=LiveCamera(clock=clock))
+    jpeg = b"\xff\xd8" + b"x" * 100 + b"\xff\xd9"
+    with TestClient(app) as c:
+        assert c.get("/api/camera.jpg").status_code == 404                     # nothing yet = offline
+        assert c.post("/api/camera?token=nope", content=jpeg).status_code == 401
+        assert c.post(f"/api/camera?token={TOKEN}", content=b"not a jpeg").status_code == 400
+        assert c.post(f"/api/camera?token={TOKEN}", content=b"\xff\xd8" + b"x" * 500_000).status_code == 413
+        clock.t += 60                                                           # nobody watched for a minute
+        r = c.post(f"/api/camera?token={TOKEN}", content=jpeg)
+        assert r.json() == {"ok": True, "wanted": False}
+        img = c.get("/api/camera.jpg")                                          # a viewer asks...
+        assert img.status_code == 200 and img.content == jpeg and img.headers["content-type"] == "image/jpeg"
+        assert c.post(f"/api/camera?token={TOKEN}", content=jpeg).json()["wanted"] is True   # ...so the Pi speeds up
+        clock.t += 11
+        assert c.post(f"/api/camera?token={TOKEN}", content=jpeg).json()["wanted"] is False  # viewer left
+        clock.t += 6
+        assert c.get("/api/camera.jpg").status_code == 404                     # frame too old = offline
+        assert c.get("/api/camera/status").json()["online"] is False
+
+        for _ in range(5):                                                      # 4 frames per second
+            c.post(f"/api/camera?token={TOKEN}&ai_fps=15.2", content=jpeg)
+            clock.t += 0.25
+        st = c.get("/api/camera/status").json()
+        assert st["online"] is True and st["fps"] == 4.0 and st["ai_fps"] == 15.2
+
+        s = c.get("/api/camera/stream?frames=1")                               # MJPEG for <img>
+        assert s.headers["content-type"].startswith("multipart/x-mixed-replace")
+        assert s.content.startswith(b"--frame\r\nContent-Type: image/jpeg") and jpeg in s.content
+
+
 def test_data_latest_history(env):
     c, _ = env
     assert send(c, temp=25.5).json()["ok"]
