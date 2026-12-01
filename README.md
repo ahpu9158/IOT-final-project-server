@@ -80,6 +80,26 @@ Every start and ending is logged (`start`, `finished`, `early`, `wrong_safeword`
 | `POST /api/session/emergency`, `POST /api/session/stop` | end a locked / timer session |
 | `GET /api/session/log` | recent events |
 
+## AI session recap (Google Gemini)
+
+Open a finished session in "Past sessions" and press **Write my recap**. The server sends that
+session's aggregated numbers (averages, min/max, shares of time at desk / drowsy / moving; no
+photos, no raw stream, no safeword) to Gemini and gets back a playful title, a short summary,
+highlights, tips, a badge, a haiku and a 0–100 focus score. Recaps are saved in SQLite
+(`ai_recap` table), so each session costs one API call; badges then show in the session list.
+
+1. Get a key at https://aistudio.google.com/apikey
+2. Put it in `.env`: `GEMINI_API_KEY=...` (optional: `GEMINI_MODEL=gemini-2.5-flash`)
+3. `docker compose up -d` again
+
+Without a key everything else works; the recap card just says recaps are off.
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /api/ai/status` | `{"enabled":bool,"model":"..."}` |
+| `POST /api/session/{log_id}/recap` | body `{"lang":"en"\|"th","refresh":false}`; `503 no_api_key`, `429 rate_limited` |
+| `GET /api/session/{log_id}/recap?lang=en` | saved recap, `404` if none |
+
 ## Develop without Docker
 
 ```bash

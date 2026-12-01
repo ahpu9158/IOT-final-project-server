@@ -243,10 +243,17 @@ class Sessions:
             **counts,
         }
 
+    def entry(self, log_id: int) -> dict | None:
+        with self.lock:
+            r = self.db.execute(
+                "SELECT id, ts, mode, event, planned_min, actual_min FROM session_log WHERE id=?", (log_id,)
+            ).fetchone()
+        return dict(r) if r else None
+
     def log(self, limit: int = 30) -> list[dict]:
         with self.lock:
             rows = self.db.execute(
-                "SELECT ts, mode, event, planned_min, actual_min FROM session_log ORDER BY id DESC LIMIT ?",
+                "SELECT id, ts, mode, event, planned_min, actual_min FROM session_log ORDER BY id DESC LIMIT ?",
                 (limit,),
             ).fetchall()
         return [dict(r) for r in rows]

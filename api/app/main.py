@@ -5,8 +5,9 @@ Pi API (the Raspberry Pi calls these; we never call the Pi):
   GET  /api/poll?token=...   -> {"service":"ok","locked":bool,"until":epoch|null}
 
 Web API (our own web app):
-  GET  /api/latest, /api/history, /api/session, /api/session/log
+  GET  /api/latest, /api/history, /api/session, /api/session/log, /api/stats/week
   POST /api/session/start, /unlock, /emergency, /stop
+  POST /api/session/{log_id}/recap   AI recap via Google Gemini (needs GEMINI_API_KEY)
 """
 from __future__ import annotations
 
@@ -22,6 +23,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from .ai import AIError, Recaps
 from .clock import now as clock_now
 from .sessions import SessionError, Sessions
 from .store import MEASUREMENTS, NUMERIC_FIELDS, RANGES, InfluxStore, MemoryStore, clean
@@ -38,6 +40,11 @@ class StartBody(BaseModel):
 
 class SafewordBody(BaseModel):
     safeword: str
+
+
+class RecapBody(BaseModel):
+    lang: str = "en"
+    refresh: bool = False
 
 
 def make_store():
@@ -62,7 +69,8 @@ def make_store():
     return store
 
 
-def create_app(store=None, sessions: Sessions | None = None, device_token: str | None = None) -> FastAPI:
+def create_app(store=None, sessions: Sessions | None = None, device_token: str | None = None,
+               ai_caller=None) -> FastAPI:
     token = device_token or os.environ.get("DEVICE_TOKEN", "")
     if not token or token == "change-me":
         log.warning("DEVICE_TOKEN is not set to a real value")
@@ -71,6 +79,7 @@ def create_app(store=None, sessions: Sessions | None = None, device_token: str |
     async def lifespan(app: FastAPI):
         app.state.store = store or make_store()
         app.state.sessions = sessions or Sessions(os.environ.get("SQLITE_PATH", "/data/app.db"))
+        app.state.recaps = Recaps(app.state.sessions, app.state.store, **({"caller": ai_caller} if ai_caller else {}))
         yield
         app.state.store.close()
 
@@ -83,6 +92,10 @@ def create_app(store=None, sessions: Sessions | None = None, device_token: str |
         if not request.url.path.startswith("/models/"):
             resp.headers["Cache-Control"] = "no-cache"
         return resp
+
+    @app.exception_handler(AIError)
+    async def _ai_error(_, e: AIError):
+        return JSONResponse({"ok": False, "reason": e.reason}, status_code=e.status)
 
     @app.exception_handler(SessionError)
     async def _session_error(_, e: SessionError):
@@ -174,7 +187,26 @@ def create_app(store=None, sessions: Sessions | None = None, device_token: str |
 
     @app.get("/api/session/log")
     def session_log(limit: int = 30):
-        return app.state.sessions.log(min(limit, 200))
+        badges = app.state.recaps.badges()
+        return [{**e, **({"recap": badges[e["id"]]} if e["id"] in badges else {})}
+                for e in app.state.sessions.log(min(limit, 200))]
+
+    # ---------------- AI recap (Google Gemini) ----------------
+    @app.get("/api/ai/status")
+    def ai_status():
+        r = app.state.recaps
+        return {"enabled": r.enabled, "model": r.model}
+
+    @app.get("/api/session/{log_id}/recap")
+    def get_recap(log_id: int, lang: str = "en"):
+        hit = app.state.recaps.cached(log_id, "th" if lang == "th" else "en")
+        if not hit:
+            raise HTTPException(404, "no recap yet")
+        return {**hit, "cached": True}
+
+    @app.post("/api/session/{log_id}/recap")
+    def make_recap(log_id: int, b: RecapBody):
+        return app.state.recaps.make(log_id, b.lang, b.refresh)
 
     app.mount("/", StaticFiles(directory=STATIC, html=True), name="static")
     return app

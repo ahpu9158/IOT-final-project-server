@@ -168,3 +168,53 @@ def test_weekly_stats(env):
     assert len(w["days"]) == 7
     assert w["sessions"] == 2 and w["finished"] == 1 and w["early"] == 1
     assert abs(w["total_min"] - 40) < 0.2 and w["streak_days"] == 1 and w["completion_rate"] == 0.5
+
+
+def test_ai_recap_cached_and_uses_session_numbers(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    clock = Clock()
+    seen = []
+
+    def fake_gemini(prompt, key, model):
+        seen.append(prompt)
+        return {"title": "Caramel Comeback", "summary": "Nice.", "highlights": ["a"], "tips": ["b"],
+                "badge": "Steady Bean", "badge_icon": "leaf", "haiku": "x\ny\nz", "score": 140}
+
+    sessions = Sessions(str(tmp_path / "t.db"), clock=clock)
+    app = create_app(store=MemoryStore(clock=clock), sessions=sessions, device_token=TOKEN, ai_caller=fake_gemini)
+    with TestClient(app) as c:
+        assert c.get("/api/ai/status").json()["enabled"] is True
+        c.post("/api/session/start", json={"mode": "timer", "minutes": 10})
+        for i in range(5):
+            clock.t += 60
+            send(c, temp=24 + i, perclos=0.3, drowsy=True, dist=50)
+        clock.t += 10 * 60
+        c.get("/api/session")  # finished
+        end = [e for e in c.get("/api/session/log").json() if e["event"] == "finished"][0]
+        r = c.post(f"/api/session/{end['id']}/recap", json={"lang": "th"}).json()
+        assert r["title"] == "Caramel Comeback" and r["score"] == 100 and r["cached"] is False
+        assert r["stats"]["sensors"]["temp"]["max"] == 28 and r["stats"]["sensors"]["drowsy"]["value"] == 1.0
+        assert "Thai" in seen[0] and "safeword" not in seen[0].lower()
+        assert c.post(f"/api/session/{end['id']}/recap", json={"lang": "th"}).json()["cached"] is True
+        assert len(seen) == 1
+        assert c.get("/api/session/log").json()[0]["recap"]["badge"] == "Steady Bean"
+        start = [e for e in c.get("/api/session/log").json() if e["event"] == "start"][0]
+        assert c.post(f"/api/session/{start['id']}/recap", json={}).status_code == 400
+
+
+def test_ai_recap_without_key(tmp_path, monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    clock = Clock()
+    app = create_app(store=MemoryStore(clock=clock), sessions=Sessions(str(tmp_path / "t.db"), clock=clock),
+                     device_token=TOKEN)
+    with TestClient(app) as c:
+        _no_key_flow(c, clock)
+
+
+def _no_key_flow(c, clock):
+    c.post("/api/session/start", json={"mode": "timer", "minutes": 1})
+    clock.t += 61
+    c.get("/api/session")
+    log_id = c.get("/api/session/log").json()[0]["id"]
+    r = c.post(f"/api/session/{log_id}/recap", json={})
+    assert r.status_code == 503 and r.json()["reason"] == "no_api_key"

@@ -30,6 +30,8 @@ services:
       INFLUX_BUCKET: desk_raw
       INFLUX_BUCKET_1M: desk_1m
       SQLITE_PATH: /data/app.db
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.5-flash}
       TZ: Asia/Bangkok
     depends_on:
       influxdb: {condition: service_healthy}

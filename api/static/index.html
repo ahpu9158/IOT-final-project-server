@@ -36,6 +36,8 @@
     <symbol id="i-leaf" viewBox="0 0 24 24"><path d="M5 19c0-8 5-13 14-14-1 9-6 14-14 14z"/><path d="M5 19l7-7"/></symbol>
     <symbol id="i-box" viewBox="0 0 24 24"><path d="M3.5 8L12 4l8.5 4v8L12 20l-8.5-4z"/><path d="M3.5 8L12 12l8.5-4M12 12v8"/></symbol>
     <symbol id="i-stack" viewBox="0 0 24 24"><rect x="3.5" y="14.5" width="17" height="5" rx="1.5"/><rect x="5.5" y="9.5" width="13" height="5" rx="1.5"/><rect x="7.5" y="4.5" width="9" height="5" rx="1.5"/></symbol>
+    <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M18.5 15.5l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6a1.5 1.5 0 0 0-1.5-1.5H6A1.5 1.5 0 0 0 4.5 6v8A1.5 1.5 0 0 0 6 15.5h2.5"/></symbol>
   </defs>
 </svg>
 <header class="top">
@@ -212,6 +214,21 @@
       <div><h3 id="sdTitle">Session</h3><div class="muted small" id="sdSub"></div></div>
       <button class="x" type="button" id="sdClose" aria-label="Close">×</button>
     </div>
+
+    <div class="recap" id="recap">
+      <div class="recap-head">
+        <div class="recap-k"><svg class="ic"><use href="#i-spark"/></svg>AI recap</div>
+        <div class="seg small" role="radiogroup" aria-label="Recap language">
+          <label><input type="radio" name="rlang" value="en" checked><span>EN</span></label>
+          <label><input type="radio" name="rlang" value="th"><span>ไทย</span></label>
+        </div>
+        <button type="button" class="btn small-btn" id="recapBtn">Write my recap</button>
+      </div>
+      <div class="recap-body" id="recapBody">
+        <p class="muted small" id="recapHint">Your study buddy reads this session's numbers and writes a short recap, a badge and a haiku.</p>
+      </div>
+    </div>
+
     <div class="sd-stats" id="sdStats"></div>
     <div class="seg small" role="radiogroup" aria-label="Sensor" id="sdFields">
       <label><input type="radio" name="sdf" value="temp" checked><span>Temp</span></label>

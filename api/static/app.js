@@ -63,7 +63,7 @@ $("cards").innerHTML = GROUPS.map((g) => {
     `<div class="cards n${mine.length}">${cards}</div></section>`;
 }).join("");
 
-const esc = (s) => String(s).replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`); // led_why comes from the Pi
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`); // led_why comes from the Pi
 const PI_STALE_S = 15; // no motion/eyes data for this long = that program on the Pi stopped
 const fresh = (l, group) => l[group + "_ts"] && serverNow() - l[group + "_ts"] < PI_STALE_S;
 
@@ -250,7 +250,7 @@ async function loadLog() {
         return `<tr class="${view ? "viewable" : ""}" data-i="${i}"><td>${fmtTime(e.ts)}</td><td>${modeTag(e.mode)}</td>
         <td><span class="ev ${e.event}">${EVENT_LABEL[e.event] || e.event}</span></td>
         <td>${e.planned_min ?? "—"} min</td><td>${e.actual_min != null ? Math.max(0, e.actual_min) + " min" : "—"}</td>
-        <td>${view ? `<button class="view" type="button" data-i="${i}">View</button>` : ""}</td></tr>`;
+        <td>${e.recap ? badgeChip(e.recap) : ""}${view ? `<button class="view" type="button" data-i="${i}">View</button>` : ""}</td></tr>`;
       }).join("")
     : `<tr><td colspan="6" class="muted">No sessions yet. Start one above.</td></tr>`;
 }
@@ -270,7 +270,84 @@ const sdChart = new Chart($("sdChart"), {
   data: { datasets: [{ data: [], borderColor: tok("--accent-2"), backgroundColor: tok("--accent-soft"), fill: true }] },
   options: chartOpts(),
 });
+// ---------------- AI recap ----------------
+const BADGE_ICONS = new Set(["flame", "leaf", "clock", "check", "eye", "sun", "drop", "air", "stack", "lofi"]);
+const badgeIcon = (name) => `<svg class="ic"><use href="#i-${BADGE_ICONS.has(name) ? name : "spark"}"/></svg>`;
+function badgeChip(r) {
+  return `<span class="badge-chip" title="AI badge · score ${r.score ?? "—"}">${badgeIcon(r.badge_icon)}${esc(r.badge)}</span>`;
+}
+let aiEnabled = false, recapFor = null;
+api("/api/ai/status").then((r) => { aiEnabled = !!r.data?.enabled; });
+const rlang = () => document.querySelector('input[name="rlang"]:checked').value;
+const RECAP_ERR = {
+  no_api_key: "AI recaps are off. Add GEMINI_API_KEY to the server's .env and restart it.",
+  rate_limited: "Gemini is busy (rate limit). Try again in a minute.",
+  bad_api_key: "Gemini rejected the API key. Check GEMINI_API_KEY in .env.",
+};
+const BREWING = ["Brewing your recap…", "Reading the sensor tea leaves…", "Counting your yawns…", "Asking the box how it felt…"];
+
+function recapIdle() {
+  $("recapBtn").textContent = "Write my recap";
+  $("recapBtn").disabled = false;
+  $("recapBody").innerHTML = aiEnabled
+    ? `<p class="muted small">Your study buddy reads this session's numbers and writes a short recap, a badge and a haiku.</p>`
+    : `<p class="muted small">${RECAP_ERR.no_api_key}</p>`;
+}
+function renderRecap(r) {
+  const ring = 2 * Math.PI * 22, off = ring * (1 - (r.score || 0) / 100);
+  const list = (items) => `<ul>${(items || []).map((x) => `<li>${esc(x)}</li>`).join("")}</ul>`;
+  $("recapBody").innerHTML = `
+    <div class="recap-top">
+      <div class="score" aria-label="Focus score ${r.score}">
+        <svg viewBox="0 0 52 52"><circle cx="26" cy="26" r="22" class="s-bg"/><circle cx="26" cy="26" r="22" class="s-fg" style="stroke-dasharray:${ring};stroke-dashoffset:${off}"/></svg>
+        <b>${r.score}</b>
+      </div>
+      <div class="recap-title"><h4>${esc(r.title)}</h4><span class="sticker">${badgeIcon(r.badge_icon)}${esc(r.badge)}</span></div>
+    </div>
+    <p class="recap-summary">${esc(r.summary)}</p>
+    <div class="recap-cols">
+      <div><div class="recap-sub">What the box noticed</div>${list(r.highlights)}</div>
+      <div><div class="recap-sub">Next time</div>${list(r.tips)}</div>
+    </div>
+    <blockquote class="haiku">${esc(r.haiku).replace(/\n/g, "<br>")}</blockquote>
+    <div class="recap-foot muted small">
+      <span>Written by ${esc(r.model || "Gemini")} from session numbers only${r.cached ? " · saved" : ""}</span>
+      <button type="button" class="link" id="recapCopy"><svg class="ic"><use href="#i-copy"/></svg>Copy recap</button>
+    </div>`;
+  $("recapBtn").textContent = "Rewrite";
+  $("recapBtn").disabled = false;
+  $("recapCopy").addEventListener("click", async () => {
+    const text = `${r.title} — ${r.badge} (${r.score}/100)\n\n${r.summary}\n\n${(r.highlights || []).map((x) => "• " + x).join("\n")}\n\n${r.haiku}`;
+    try { await navigator.clipboard.writeText(text); $("recapCopy").lastChild.textContent = "Copied!"; }
+    catch { $("recapCopy").lastChild.textContent = "Couldn't copy"; }
+  });
+}
+async function loadRecap(e) {
+  recapFor = e;
+  recapIdle();
+  const r = await api(`/api/session/${e.id}/recap?lang=${rlang()}`);
+  if (recapFor === e && r.ok) renderRecap(r.data);
+}
+async function makeRecap(refresh) {
+  const e = recapFor;
+  if (!e) return;
+  $("recapBtn").disabled = true;
+  let n = 0;
+  const msg = () => `<div class="brewing"><span class="cup" aria-hidden="true"></span><span>${BREWING[n++ % BREWING.length]}</span></div>`;
+  $("recapBody").innerHTML = msg();
+  const t = setInterval(() => { if ($("recapBody").querySelector(".brewing")) $("recapBody").innerHTML = msg(); }, 1800);
+  const r = await api(`/api/session/${e.id}/recap`, { method: "POST", body: { lang: rlang(), refresh } });
+  clearInterval(t);
+  if (recapFor !== e) return;
+  if (r.ok) { renderRecap(r.data); loadLog(); return; }
+  $("recapBtn").disabled = false;
+  $("recapBody").innerHTML = `<p class="err">${RECAP_ERR[r.data?.reason] || "The AI couldn't write a recap right now. Try again."}</p>`;
+}
+$("recapBtn").addEventListener("click", () => makeRecap($("recapBtn").textContent === "Rewrite"));
+document.querySelectorAll('input[name="rlang"]').forEach((el) => el.addEventListener("change", () => recapFor && loadRecap(recapFor)));
+
 async function openSession(e) {
+  loadRecap(e);
   const end = e.ts, start = end - e.actual_min * 60;
   $("sdTitle").textContent = e.mode === "locked" ? "Phone-locked session" : "Timer session";
   $("sdSub").textContent = `${fmtTime(start)} – ${new Date(end * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} · ${e.actual_min} of ${e.planned_min} min · ${EVENT_LABEL[e.event]}`;
