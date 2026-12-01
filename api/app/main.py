@@ -120,11 +120,14 @@ def create_app(store=None, sessions: Sessions | None = None, device_token: str |
         flat = {k: v for vals in parts.values() for k, v in vals.items()}
         # when each group last arrived, so the web app can tell fresh values from stale ones
         stamps = {f"{meas}_ts": now for meas in parts}
+        # a sensor that sent -1 (read failed) is not stored, but its last good value must not
+        # stay on screen either: clear it in /api/latest so the web app shows "—"
+        failed = {k: None for k, v in body.items() if k in NUMERIC_FIELDS and v == -1 and k not in flat}
         try:
             app.state.store.write(now, parts)
         except Exception as e:  # noqa: BLE001 - keep the Pi's lock loop alive even if the DB hiccups
             log.error("write failed: %s", e)
-        app.state.sessions.on_data({**flat, **stamps})
+        app.state.sessions.on_data({**failed, **flat, **stamps})
         return {"ok": True, "saved": sorted(flat)}
 
     @app.get("/api/poll")

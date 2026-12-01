@@ -65,6 +65,20 @@ def test_motion_and_eyes_fields(env):
     assert c.get("/api/history?field=tilt&range=1h").json()[-1]["v"] == 24.5
 
 
+def test_failed_read_clears_latest_but_is_not_stored(env):
+    c, clock = env
+    send(c, temp=25.5, hum=60)
+    clock.t += 3
+    r = send(c, temp=-1, hum=-1).json()
+    assert "temp" not in r["saved"] and "hum" not in r["saved"]
+    latest = c.get("/api/latest").json()
+    assert latest["temp"] is None and latest["hum"] is None   # web app shows "—", not the old 25.5
+    assert [p["v"] for p in c.get("/api/history?field=temp&range=1h").json()] == [25.5]
+    clock.t += 3
+    send(c, temp=26.0)
+    assert c.get("/api/latest").json()["temp"] == 26.0
+
+
 def test_data_latest_history(env):
     c, _ = env
     assert send(c, temp=25.5).json()["ok"]
