@@ -191,10 +191,13 @@ async function refreshLatest() {
   if (latest.now) skew = latest.now - Date.now() / 1000;
   for (const c of CARDS) {
     const el = $("c_" + c.k), r = c.render(latest);
+    // null (not missing) = the sensor sent -1 on its last reading: the server cleared the old value
+    const failed = !r && c.k in latest && latest[c.k] === null;
     el.querySelector(".v").innerHTML = r ? esc(r.v) + (r.unit ? `<small>${r.unit}</small>` : "") : "—";
-    el.querySelector(".sub").textContent = r ? r.sub || "" : "no data";
+    el.querySelector(".sub").textContent = r ? r.sub || "" : failed ? "sensor not responding" : "no data";
     el.classList.toggle("nodata", !r);
-    for (const t of ["good", "warn", "bad"]) el.classList.toggle("t-" + t, !!r && r.tone === t);
+    const tone = r ? r.tone : failed ? "warn" : "";
+    for (const t of ["good", "warn", "bad"]) el.classList.toggle("t-" + t, tone === t);
   }
   renderHero(latest);
   const gw = $("gw");
