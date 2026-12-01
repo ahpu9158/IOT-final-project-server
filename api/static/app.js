@@ -34,7 +34,11 @@ const ago = (epoch) => {
 // ---------------- Live ----------------
 // Grouped cards. Each card's render(latest) -> {v, unit, sub, tone} or null (no fresh data).
 // tone: "" normal · "good" (green) · "warn" (amber) · "bad" (red). Thresholds match monitor.py on the Pi.
-const GAS_BASE = 1500, DARK_BELOW = 500, ADC_MAX = 4095;
+const GAS_BASE = 1500;
+// KY-018 calibration, measured on the real box (Dec 1): normal lit room ~211-215 raw.
+// LIGHT_DARK must match DARK_BELOW in pi/monitor.py. % is scaled to this measured range, not 0-4095
+// (normal room ~95%, brighter than that shows 100%).
+const LIGHT_DARK = 100, LIGHT_ZERO = 5, LIGHT_FULL = 225;
 const GROUPS = [
   { id: "env", title: "Environment", hint: "ESP32 sensors", icon: "i-leaf" },
   { id: "you", title: "You", hint: "distance sensor · camera", icon: "i-person" },
@@ -89,8 +93,9 @@ function renderAir(l) {
 }
 function renderLightLevel(l) {
   const x = l.light; if (x == null) return null;
-  const dark = x < DARK_BELOW;
-  return { v: Math.round((x / ADC_MAX) * 100), unit: "%", sub: dark ? "too dark" : "bright enough", tone: dark ? "warn" : "" };
+  const dark = x < LIGHT_DARK;
+  const pct = Math.round(Math.min(1, Math.max(0, (x - LIGHT_ZERO) / (LIGHT_FULL - LIGHT_ZERO))) * 100);
+  return { v: pct, unit: "%", sub: `${dark ? "too dark" : "bright enough"} · ${x.toFixed(0)} raw`, tone: dark ? "warn" : "" };
 }
 function renderDesk(l) {
   const d = l.dist; if (d == null) return null;
