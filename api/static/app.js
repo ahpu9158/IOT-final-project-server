@@ -271,6 +271,7 @@ const sdChart = new Chart($("sdChart"), {
   options: chartOpts(),
 });
 // ---------------- AI recap ----------------
+const DONE_TEXT = { finished: "Session complete — you made it!", early: "Session ended early. That's okay!", emergency: "Unlocked with emergency. Hope everything's fine!" };
 const BADGE_ICONS = new Set(["flame", "leaf", "clock", "check", "eye", "sun", "drop", "air", "stack", "lofi"]);
 const badgeIcon = (name) => `<svg class="ic"><use href="#i-${BADGE_ICONS.has(name) ? name : "spark"}"/></svg>`;
 function badgeChip(r) {
@@ -282,7 +283,11 @@ const rlang = () => document.querySelector('input[name="rlang"]:checked').value;
 const RECAP_ERR = {
   no_api_key: "AI recaps are off. Add GEMINI_API_KEY to the server's .env and restart it.",
   rate_limited: "Gemini is busy (rate limit). Try again in a minute.",
+  model_busy: "Gemini is overloaded right now. Try again in a minute.",
+  ai_timeout: "Gemini took too long to answer. Try again.",
+  ai_unreachable: "The server couldn't reach Google AI. Check its internet connection.",
   bad_api_key: "Gemini rejected the API key. Check GEMINI_API_KEY in .env.",
+  model_unavailable: "That Gemini model isn't available for this key. Set GEMINI_MODEL in .env (e.g. gemini-flash-latest).",
 };
 const BREWING = ["Brewing your recap…", "Reading the sensor tea leaves…", "Counting your yawns…", "Asking the box how it felt…"];
 
@@ -327,6 +332,7 @@ async function loadRecap(e) {
   recapIdle();
   const r = await api(`/api/session/${e.id}/recap?lang=${rlang()}`);
   if (recapFor === e && r.ok) renderRecap(r.data);
+  return r.ok;
 }
 async function makeRecap(refresh) {
   const e = recapFor;
@@ -346,8 +352,19 @@ async function makeRecap(refresh) {
 $("recapBtn").addEventListener("click", () => makeRecap($("recapBtn").textContent === "Rewrite"));
 document.querySelectorAll('input[name="rlang"]').forEach((el) => el.addEventListener("change", () => recapFor && loadRecap(recapFor)));
 
-async function openSession(e) {
-  loadRecap(e);
+// Right after a session ends: open its details and have the AI write the recap.
+async function showEndedSession() {
+  await loadLog();
+  const e = logRows.find((x) => ENDINGS.has(x.event));
+  if (!e || !(e.actual_min > 0) || Date.now() / 1000 + skew - e.ts > 120) return; // only a session that just ended
+  closeModal($("emModal"));
+  openSession(e, { justEnded: true });
+}
+
+async function openSession(e, { justEnded = false } = {}) {
+  $("sdDone").hidden = !justEnded;
+  if (justEnded) $("sdDoneText").textContent = DONE_TEXT[e.event] || "Session complete";
+  loadRecap(e).then((had) => { if (justEnded && !had && aiEnabled && recapFor === e) makeRecap(false); });
   const end = e.ts, start = end - e.actual_min * 60;
   $("sdTitle").textContent = e.mode === "locked" ? "Phone-locked session" : "Timer session";
   $("sdSub").textContent = `${fmtTime(start)} – ${new Date(end * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} · ${e.actual_min} of ${e.planned_min} min · ${EVENT_LABEL[e.event]}`;
@@ -428,8 +445,9 @@ function renderSession() {
       : locked ? `Phone locked until ${new Date(s.until * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : "Stay focused. Your desk is being monitored.";
   }
   if (prevPhase && prevPhase !== "idle" && idle) {
-    loadLog(); loadWeek();
+    loadWeek();
     $("startErr").textContent = "";
+    showEndedSession();
   }
   prevPhase = s.phase;
   if (!$("lidModal").hidden) updateModal();

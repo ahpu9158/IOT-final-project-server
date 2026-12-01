@@ -264,3 +264,11 @@ tr.viewable{cursor:pointer} tr.viewable:hover td{background:var(--accent-soft)}
 .badge-chip .ic{width:14px;height:14px;color:var(--accent-2)}
 @keyframes stick{from{transform:rotate(-14deg) scale(1.4);opacity:0}to{transform:rotate(-3deg) scale(1);opacity:1}}
 @keyframes steam{0%,100%{transform:translateY(0);opacity:.9}50%{transform:translateY(-4px);opacity:.3}}
+
+/* "session just ended" banner */
+.sd-done{display:flex;align-items:center;gap:10px;font-family:var(--f-display);font-weight:600;font-size:17px;color:var(--good);background:var(--good-soft);border:2px solid var(--good);border-radius:14px;padding:8px 14px;animation:stick .5s cubic-bezier(.3,1.6,.5,1)}
+.confetti{position:relative;width:22px;height:22px;flex:none}
+.confetti::before,.confetti::after{content:"";position:absolute;width:6px;height:6px;border-radius:2px;background:var(--accent-2);
+  box-shadow:10px -4px 0 var(--good),4px 10px 0 var(--accent),14px 8px 0 var(--warn),-2px 4px 0 var(--bad);animation:pop-conf 1.4s ease-out infinite}
+.confetti::after{transform:rotate(45deg) translate(4px,-2px);animation-delay:.3s}
+@keyframes pop-conf{0%{transform:scale(.4);opacity:0}30%{opacity:1}100%{transform:scale(1.2) translateY(-4px);opacity:0}}

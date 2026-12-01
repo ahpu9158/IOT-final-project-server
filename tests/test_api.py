@@ -218,3 +218,49 @@ def _no_key_flow(c, clock):
     log_id = c.get("/api/session/log").json()[0]["id"]
     r = c.post(f"/api/session/{log_id}/recap", json={})
     assert r.status_code == 503 and r.json()["reason"] == "no_api_key"
+
+
+def test_recap_right_after_session_ends(tmp_path, monkeypatch):
+    """The web app opens the newest ending in the log and asks for a recap at once."""
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    clock = Clock()
+    app = create_app(store=MemoryStore(clock=clock), sessions=Sessions(str(tmp_path / "t.db"), clock=clock),
+                     device_token=TOKEN,
+                     ai_caller=lambda p, k, m: {"title": "t", "summary": "s", "highlights": [], "tips": [],
+                                                "badge": "b", "badge_icon": "leaf", "haiku": "h", "score": 50})
+    with TestClient(app) as c:
+        c.post("/api/session/start", json={"mode": "timer", "minutes": 25})
+        clock.t += 90
+        send(c)
+        assert c.post("/api/session/stop").status_code == 200
+        newest = c.get("/api/session/log").json()[0]
+        assert newest["event"] == "early" and newest["actual_min"] == 1.5
+        assert clock.t - newest["ts"] < 120           # the web app's "just ended" window
+        assert c.post(f"/api/session/{newest['id']}/recap", json={}).status_code == 200
+
+
+def test_ai_falls_back_when_main_model_busy(tmp_path, monkeypatch):
+    from app.ai import AIError
+
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    monkeypatch.setenv("GEMINI_MODEL", "main-model")
+    monkeypatch.setenv("GEMINI_FALLBACK_MODEL", "lite-model")
+    tried = []
+
+    def flaky(prompt, key, model):
+        tried.append(model)
+        if model == "main-model":
+            raise AIError(503, "model_busy")
+        return {"title": "t", "summary": "s", "highlights": [], "tips": [], "badge": "b",
+                "badge_icon": "leaf", "haiku": "h", "score": 60}
+
+    clock = Clock()
+    app = create_app(store=MemoryStore(clock=clock), sessions=Sessions(str(tmp_path / "t.db"), clock=clock),
+                     device_token=TOKEN, ai_caller=flaky)
+    with TestClient(app) as c:
+        c.post("/api/session/start", json={"mode": "timer", "minutes": 5})
+        clock.t += 60
+        c.post("/api/session/stop")
+        log_id = c.get("/api/session/log").json()[0]["id"]
+        r = c.post(f"/api/session/{log_id}/recap", json={}).json()
+        assert tried == ["main-model", "lite-model"] and r["model"] == "lite-model"

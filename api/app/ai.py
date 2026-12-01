@@ -101,20 +101,35 @@ Session data (JSON):
 """
 
 
+RETRYABLE = {"model_busy", "rate_limited", "ai_timeout", "model_unavailable"}
+
+
 def call_gemini(prompt: str, api_key: str, model: str) -> dict:
-    r = httpx.post(
-        API.format(model=model),
-        headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
-        json={
-            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-            "generationConfig": {"temperature": 0.9, "responseMimeType": "application/json", "responseSchema": SCHEMA},
-        },
-        timeout=40,
-    )
+    try:
+        r = httpx.post(
+            API.format(model=model),
+            headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+            json={
+                "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+                "generationConfig": {"temperature": 0.9, "responseMimeType": "application/json",
+                                     "responseSchema": SCHEMA},
+            },
+            timeout=25,
+        )
+    except httpx.TimeoutException:
+        raise AIError(504, "ai_timeout")
+    except httpx.HTTPError as e:
+        log.error("Gemini unreachable: %s", e)
+        raise AIError(502, "ai_unreachable")
     if r.status_code in (401, 403):
         raise AIError(502, "bad_api_key")
+    if r.status_code == 404:
+        log.error("Gemini model %r not available: %s", model, r.text[:300])
+        raise AIError(502, "model_unavailable")
     if r.status_code == 429:
         raise AIError(429, "rate_limited")
+    if r.status_code in (500, 503):
+        raise AIError(503, "model_busy")
     if r.status_code >= 400:
         log.error("Gemini %s: %s", r.status_code, r.text[:500])
         raise AIError(502, "ai_error")
@@ -130,7 +145,9 @@ class Recaps:
     def __init__(self, sessions, store, caller=call_gemini):
         self.sessions, self.store, self.caller = sessions, store, caller
         self.api_key = os.environ.get("GEMINI_API_KEY", "").strip()
-        self.model = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash").strip()
+        self.model = os.environ.get("GEMINI_MODEL", "gemini-flash-latest").strip()
+        # used when the main model is busy, rate-limited, slow or gone
+        self.fallback = os.environ.get("GEMINI_FALLBACK_MODEL", "gemini-flash-lite-latest").strip()
         with sessions.lock:
             sessions.db.execute(
                 "CREATE TABLE IF NOT EXISTS ai_recap (log_id INTEGER, lang TEXT, created REAL, json TEXT,"
@@ -170,9 +187,18 @@ class Recaps:
         if not self.enabled:
             raise AIError(503, "no_api_key")
         stats = session_stats(self.store, entry)
-        recap = self.caller(build_prompt(stats, lang), self.api_key, self.model)
+        prompt = build_prompt(stats, lang)
+        models = [m for m in dict.fromkeys([self.model, self.fallback]) if m]
+        for i, model in enumerate(models):
+            try:
+                recap = self.caller(prompt, self.api_key, model)
+                break
+            except AIError as e:
+                if e.reason not in RETRYABLE or i == len(models) - 1:
+                    raise
+                log.warning("Gemini %s failed (%s), trying %s", model, e.reason, models[i + 1])
         recap["stats"] = stats
-        recap["model"] = self.model
+        recap["model"] = model
         recap["score"] = max(0, min(100, int(recap.get("score", 0) or 0)))
         with self.sessions.lock:
             self.sessions.db.execute(

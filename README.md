@@ -89,7 +89,9 @@ highlights, tips, a badge, a haiku and a 0–100 focus score. Recaps are saved i
 (`ai_recap` table), so each session costs one API call; badges then show in the session list.
 
 1. Get a key at https://aistudio.google.com/apikey
-2. Put it in `.env`: `GEMINI_API_KEY=...` (optional: `GEMINI_MODEL=gemini-2.5-flash`)
+2. Put it in `.env`: `GEMINI_API_KEY=...` (optional: `GEMINI_MODEL`, default `gemini-flash-latest`;
+   if that model is busy, slow or rate-limited the server retries with `GEMINI_FALLBACK_MODEL`,
+   default `gemini-flash-lite-latest`)
 3. `docker compose up -d` again
 
 Without a key everything else works; the recap card just says recaps are off.
