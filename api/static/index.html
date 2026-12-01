@@ -128,6 +128,20 @@
         </div>
         <div id="timerControls"><button class="btn" id="stopBtn" type="button">Stop</button></div>
       </div>
+
+      <div class="cam" id="cam">
+        <div class="cam-head">
+          <span class="cam-title"><svg class="ic"><use href="#i-eye"/></svg>Desk camera</span>
+          <span class="cam-live" id="camLive" hidden><span class="dot"></span>LIVE</span>
+          <span class="cam-fps" id="camFps" hidden></span>
+          <button type="button" class="btn cam-btn" id="camToggle" aria-pressed="false" aria-controls="camView">Show camera</button>
+        </div>
+        <div class="cam-view" id="camView" hidden>
+          <img id="camImg" alt="Live view from the desk camera, with the eyes the AI found boxed">
+          <div class="cam-msg" id="camMsg">Connecting…</div>
+        </div>
+        <p class="cam-note">Shown only while open · not recorded · boxes = what the AI sees</p>
+      </div>
     </div>
   </section>
 

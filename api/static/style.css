@@ -142,6 +142,27 @@ input:focus-visible,select:focus-visible,button:focus-visible,.seg input:focus-v
 
 /* running session */
 #running{display:flex;flex-direction:column;align-items:center;gap:12px}
+
+/* live desk camera (bottom of the focus panel) */
+.panel.focus{display:flex;flex-direction:column}
+.cam{margin-top:auto;padding-top:18px;border-top:2px dashed var(--line);display:flex;flex-direction:column;gap:10px}
+.panel.focus > #startForm,.panel.focus > #running{margin-bottom:22px}   /* gap above the camera; auto pushes it down */
+.cam-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.cam-title{display:flex;align-items:center;gap:7px;font:600 16px/1.2 var(--f-display)}
+.cam-title .ic{color:var(--accent)}
+.cam-live{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;font-weight:800;letter-spacing:.08em;
+  color:var(--bad);background:var(--bad-soft);border:1.5px solid var(--bad);border-radius:20px;padding:2px 8px}
+.cam-live .dot{background:var(--bad);animation:pulse 1.2s ease-in-out infinite}
+.cam-fps{font:600 12px/1 var(--f-mono);color:var(--muted);background:var(--bg);border:1.5px solid var(--line);
+  border-radius:20px;padding:4px 8px;font-variant-numeric:tabular-nums}
+.cam-btn{margin-left:auto;padding:6px 14px;font-size:13.5px}
+.cam-view{position:relative;aspect-ratio:4/3;border-radius:14px;overflow:hidden;background:var(--bg);border:2px solid var(--line)}
+.cam-view img{width:100%;height:100%;object-fit:cover;display:block}
+.cam-view img:not([src]){visibility:hidden}
+.cam-msg{position:absolute;inset:0;display:grid;place-items:center;padding:16px;text-align:center;
+  font-size:13.5px;font-weight:700;color:var(--muted)}
+.cam-msg[hidden]{display:none}
+.cam-note{margin:0;font-size:12px;color:var(--muted)}
 #lockedControls,#timerControls{display:flex;flex-direction:column;gap:8px;width:100%;align-items:stretch}
 .ring-wrap{position:relative;width:200px;height:200px}
 .ring{width:100%;height:100%;transform:rotate(-90deg)}

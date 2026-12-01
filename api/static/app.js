@@ -34,7 +34,11 @@ const ago = (epoch) => {
 // ---------------- Live ----------------
 // Grouped cards. Each card's render(latest) -> {v, unit, sub, tone} or null (no fresh data).
 // tone: "" normal · "good" (green) · "warn" (amber) · "bad" (red). Thresholds match monitor.py on the Pi.
-const GAS_BASE = 1500, DARK_BELOW = 500, ADC_MAX = 4095;
+const GAS_BASE = 1500;
+// KY-018 calibration, measured on the real box (Dec 1): normal lit room ~211-215 raw.
+// LIGHT_DARK must match DARK_BELOW in pi/monitor.py. % is scaled to this measured range, not 0-4095
+// (normal room ~95%, brighter than that shows 100%).
+const LIGHT_DARK = 100, LIGHT_ZERO = 5, LIGHT_FULL = 225;
 const GROUPS = [
   { id: "env", title: "Environment", hint: "ESP32 sensors", icon: "i-leaf" },
   { id: "you", title: "You", hint: "distance sensor · camera", icon: "i-person" },
@@ -89,8 +93,9 @@ function renderAir(l) {
 }
 function renderLightLevel(l) {
   const x = l.light; if (x == null) return null;
-  const dark = x < DARK_BELOW;
-  return { v: Math.round((x / ADC_MAX) * 100), unit: "%", sub: dark ? "too dark" : "bright enough", tone: dark ? "warn" : "" };
+  const dark = x < LIGHT_DARK;
+  const pct = Math.round(Math.min(1, Math.max(0, (x - LIGHT_ZERO) / (LIGHT_FULL - LIGHT_ZERO))) * 100);
+  return { v: pct, unit: "%", sub: `${dark ? "too dark" : "bright enough"} · ${x.toFixed(0)} raw`, tone: dark ? "warn" : "" };
 }
 function renderDesk(l) {
   const d = l.dist; if (d == null) return null;
@@ -213,6 +218,113 @@ async function refreshLatest() {
     pushLive(latest.ts * 1000, latest.temp, latest.hum);
   }
 }
+
+// ---------------- Live desk camera ----------------
+// The Pi (eye_monitor.py) posts small JPEGs with the AI's eye boxes. While the preview is open we
+// read /api/camera/stream (MJPEG: each frame is pushed the moment it arrives, no polling) with
+// fetch and show every frame ourselves, so we know when frames stop and can reconnect.
+// /api/camera/status gives the fps once a second. An open stream is what tells the Pi to send
+// fast, so the stream is closed whenever the preview is hidden or the tab is in the background.
+const cam = { on: false, abort: null, timer: null, lastFrame: 0, openedAt: 0, url: null };
+function camShowMsg(text) {
+  $("camMsg").hidden = !text;
+  $("camMsg").textContent = text || "";
+}
+function camShow(bytes) {
+  const url = URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" }));
+  $("camImg").src = url;
+  if (cam.url) URL.revokeObjectURL(cam.url);
+  cam.url = url;
+  cam.lastFrame = Date.now();
+}
+const indexOf = (buf, len, pat, from = 0) => {            // byte search in buf[0:len)
+  outer: for (let i = from; i <= len - pat.length; i++) {
+    for (let j = 0; j < pat.length; j++) if (buf[i + j] !== pat[j]) continue outer;
+    return i;
+  }
+  return -1;
+};
+const HDR_END = new TextEncoder().encode("\r\n\r\n");
+async function camRead(signal) {
+  const r = await fetch("/api/camera/stream", { signal, cache: "no-store" });
+  if (!r.ok || !r.body) throw new Error("stream " + r.status);
+  const reader = r.body.getReader();
+  let buf = new Uint8Array(256 * 1024), len = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return;                                       // server closed it: caller reconnects
+    if (len + value.length > buf.length) {                  // grow
+      const b = new Uint8Array(Math.max(buf.length * 2, len + value.length)); b.set(buf.subarray(0, len)); buf = b;
+    }
+    buf.set(value, len); len += value.length;
+    for (;;) {                                              // take out every complete part
+      const h = indexOf(buf, len, HDR_END);
+      if (h < 0) break;
+      const head = new TextDecoder().decode(buf.subarray(0, h));
+      const m = /Content-Length:\s*(\d+)/i.exec(head);
+      if (!m) { len = 0; break; }                           // lost sync: drop the buffer
+      const start = h + 4, end = start + Number(m[1]);
+      if (len < end + 2) break;                             // wait for the rest of this frame
+      camShow(buf.slice(start, end));
+      buf.copyWithin(0, end + 2, len); len -= end + 2;      // skip the frame and its trailing CRLF
+    }
+  }
+}
+function camStream(play) {
+  if (play === !!cam.abort) return;
+  if (!play) { cam.abort.abort(); cam.abort = null; return; }
+  const ctl = new AbortController();
+  cam.abort = ctl;
+  cam.openedAt = Date.now();
+  camRead(ctl.signal).catch(() => {}).finally(() => {      // ended or failed: reconnect while still wanted
+    if (cam.abort !== ctl) return;
+    cam.abort = null;
+    setTimeout(() => { if (cam.on && !document.hidden) camStream(true); }, 1000);
+  });
+}
+async function camStatus() {
+  cam.timer = null;
+  if (!cam.on) return;
+  camStream(!document.hidden);
+  const r = await api("/api/camera/status");
+  const st = r.ok ? r.data : null;
+  const online = !!(st && st.online);
+  $("camLive").hidden = !online;
+  $("camFps").hidden = !online;
+  // watchdog: the server has fresh frames but none reached us for 3 s -> reopen the stream
+  if (online && st.fps > 0 && cam.abort && Date.now() - Math.max(cam.lastFrame, cam.openedAt) > 3000) {
+    camStream(false);
+    camStream(true);
+  }
+  if (online) {
+    $("camFps").textContent = `${st.fps.toFixed(1)} fps` + (st.ai_fps ? ` · AI ${st.ai_fps.toFixed(1)} fps` : "");
+    $("camFps").title = "Video: frames shown per second · AI: frames the eye detector checks per second on the Pi";
+    camShowMsg("");
+  } else {
+    camShowMsg(r.status === 0 ? "Server not reachable" : "Camera offline: is eye_monitor.py running on the Pi?");
+  }
+  if (cam.on) cam.timer = setTimeout(camStatus, 1000);
+}
+function camSet(on) {
+  cam.on = on;
+  $("camView").hidden = !on;
+  $("camToggle").textContent = on ? "Hide camera" : "Show camera";
+  $("camToggle").setAttribute("aria-pressed", String(on));
+  try { localStorage.setItem("camOn", on ? "1" : "0"); } catch { /* storage blocked: fine */ }
+  clearTimeout(cam.timer); cam.timer = null;
+  if (on) {
+    camShowMsg("Connecting…");
+    camStatus();
+  } else {
+    camStream(false);
+    $("camLive").hidden = $("camFps").hidden = true;
+    $("camImg").removeAttribute("src");
+    if (cam.url) { URL.revokeObjectURL(cam.url); cam.url = null; }
+  }
+}
+$("camToggle").addEventListener("click", () => camSet(!cam.on));
+document.addEventListener("visibilitychange", () => { if (cam.on) camStream(!document.hidden); });
+try { if (localStorage.getItem("camOn") === "1") camSet(true); } catch { /* ignore */ }
 
 // ---------------- History ----------------
 const hist = new Chart($("histChart"), {

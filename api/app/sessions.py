@@ -118,7 +118,10 @@ class Sessions:
             self.db.commit()
             self._tick()
             s = self._row()
-            return {"service": "ok", "locked": bool(s["locked"]), "until": s["until"]}
+            # session: any focus session is running (locked or timer), so the Pi can e.g. only
+            # sound the drowsiness alarm while the user is focusing
+            return {"service": "ok", "locked": bool(s["locked"]), "until": s["until"],
+                    "session": bool(s["mode"]), "mode": s["mode"]}
 
     # ---------- web side ----------
     def state(self) -> dict:

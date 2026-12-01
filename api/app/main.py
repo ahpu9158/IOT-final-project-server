@@ -2,15 +2,20 @@
 
 Pi API (the Raspberry Pi calls these; we never call the Pi):
   POST /api/data?token=...   sensor reading (JSON)
-  GET  /api/poll?token=...   -> {"service":"ok","locked":bool,"until":epoch|null}
+  GET  /api/poll?token=...   -> {"service":"ok","locked":bool,"until":epoch|null,
+                                 "session":bool,"mode":"locked"|"timer"|null}
+  POST /api/camera?token=... one JPEG frame (raw body) -> {"ok":true,"wanted":bool}
 
 Web API (our own web app):
   GET  /api/latest, /api/history, /api/session, /api/session/log, /api/stats/week
   POST /api/session/start, /unlock, /emergency, /stop
   POST /api/session/{log_id}/recap   AI recap via Google Gemini (needs GEMINI_API_KEY)
+  GET  /api/camera.jpg       latest camera frame (404 = camera offline); asking marks someone as watching
+  GET  /api/camera/stream    MJPEG video of the frames as they arrive; GET /api/camera/status -> fps
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import secrets
@@ -19,11 +24,12 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from .ai import AIError, Recaps
+from .camera import MAX_BYTES as CAMERA_MAX_BYTES, LiveCamera
 from .clock import now as clock_now
 from .sessions import SessionError, Sessions
 from .store import MEASUREMENTS, NUMERIC_FIELDS, RANGES, InfluxStore, MemoryStore, clean
@@ -70,8 +76,9 @@ def make_store():
 
 
 def create_app(store=None, sessions: Sessions | None = None, device_token: str | None = None,
-               ai_caller=None) -> FastAPI:
+               ai_caller=None, camera: LiveCamera | None = None) -> FastAPI:
     token = device_token or os.environ.get("DEVICE_TOKEN", "")
+    live_camera = camera or LiveCamera()
     if not token or token == "change-me":
         log.warning("DEVICE_TOKEN is not set to a real value")
 
@@ -210,6 +217,52 @@ def create_app(store=None, sessions: Sessions | None = None, device_token: str |
     @app.post("/api/session/{log_id}/recap")
     def make_recap(log_id: int, b: RecapBody):
         return app.state.recaps.make(log_id, b.lang, b.refresh)
+
+    # ---------------- live camera preview (latest frame only, in memory) ----------------
+    @app.post("/api/camera")
+    async def camera_push(req: Request, token: str = Query(""), ai_fps: float | None = Query(None)):
+        """The Pi posts one JPEG (raw body). Reply tells it whether anyone is watching."""
+        check(token)
+        body = await req.body()
+        if not body.startswith(b"\xff\xd8"):
+            raise HTTPException(400, "body must be a JPEG")
+        if len(body) > CAMERA_MAX_BYTES:
+            raise HTTPException(413, "frame too large")
+        live_camera.put(body, ai_fps)
+        return {"ok": True, "wanted": live_camera.wanted()}
+
+    @app.get("/api/camera/status")
+    def camera_status():
+        return live_camera.status()
+
+    @app.get("/api/camera/stream")
+    async def camera_stream(request: Request, frames: int = 0):
+        """MJPEG: each new frame is pushed to the browser as soon as the Pi sends it (<img src=...>).
+        frames > 0 stops after that many frames (tests)."""
+        async def gen():
+            sent_id, n = -1, 0
+            while not await request.is_disconnected():
+                hit = live_camera.newer_than(sent_id)
+                if hit is None:
+                    await asyncio.sleep(0.02)
+                    continue
+                sent_id, jpeg = hit
+                yield (b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                       + str(len(jpeg)).encode() + b"\r\n\r\n" + jpeg + b"\r\n")
+                n += 1
+                if frames and n >= frames:
+                    return
+        return StreamingResponse(gen(), media_type="multipart/x-mixed-replace; boundary=frame",
+                                 headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/camera.jpg")
+    def camera_frame():
+        hit = live_camera.view()
+        if not hit:
+            raise HTTPException(404, "camera offline")
+        jpeg, ts = hit
+        return Response(jpeg, media_type="image/jpeg",
+                        headers={"Cache-Control": "no-store", "X-Frame-Time": f"{ts:.3f}"})
 
     app.mount("/", StaticFiles(directory=STATIC, html=True), name="static")
     return app
